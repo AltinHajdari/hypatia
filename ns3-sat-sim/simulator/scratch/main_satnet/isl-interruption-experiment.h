@@ -11,6 +11,7 @@
 #include "ns3/error-model.h"
 #include "ns3/inet-socket-address.h"
 #include "ns3/ipv4.h"
+#include "ns3/ipv4-l3-protocol.h"
 #include "ns3/object-vector.h"
 #include "ns3/pointer.h"
 #include "ns3/point-to-point-laser-net-device.h"
@@ -21,6 +22,7 @@
 #include "ns3/tcp-l4-protocol.h"
 #include "ns3/tcp-socket-base.h"
 #include "ns3/topology-satellite-network.h"
+#include "tcp-transmission-id-tag.h"
 
 namespace ns3 {
 
@@ -43,6 +45,7 @@ private:
  * Both features are disabled by default and can be enabled independently.
  * Forwarding continues to follow the configured routing schedule during the outage.
  * Measurements support one TCP flow (ID 0, starting at time 0). MPI is not supported.
+ * Optional packet tracing records TCP arrivals before stream reassembly.
  */
 class IslInterruptionExperiment {
 public:
@@ -50,6 +53,7 @@ public:
     IslInterruptionExperiment(Ptr<BasicSimulation> simulation, Ptr<TopologySatelliteNetwork> topology)
         : m_simulation(simulation), m_topology(topology) {
         m_measure = parse_boolean(simulation->GetConfigParamOrDefault("enable_tcp_flow_measurements", "false"));
+        m_packetTrace = parse_boolean(simulation->GetConfigParamOrDefault("enable_tcp_packet_tracing", "false"));
         m_outage = parse_boolean(simulation->GetConfigParamOrDefault("enable_isl_interruption", "false"));
         int64_t source = ReadInteger("tcp_flow_measurement_source_node", "-1");
         int64_t target = ReadInteger("tcp_flow_measurement_target_node", "-1");
@@ -57,6 +61,9 @@ public:
         int64_t b = ReadInteger("isl_interruption_node_b", "-1");
         int64_t start = ReadInteger("isl_interruption_start_ns", "0");
         int64_t duration = ReadInteger("isl_interruption_duration_ns", "0");
+        if (m_packetTrace && !m_measure) {
+            throw std::invalid_argument("TCP packet tracing requires enable_tcp_flow_measurements=true.");
+        }
         if (!m_measure && !m_outage) { return; }
         if (simulation->IsDistributedEnabled()) {
             throw std::invalid_argument("ISL interruptions and TCP flow measurements require a single simulator process.");
@@ -90,6 +97,16 @@ public:
                 }
             }
             if (connected != 1) { throw std::runtime_error("Expected exactly one TcpFlowSink with an Rx trace on the measurement target node."); }
+            if (m_packetTrace) {
+                Open(m_packetTx, "tcp_flow_0_packet_tx.csv", "flow_id,time_ns,transmission_id,sequence,payload_bytes,retransmitted_bytes\n");
+                Open(m_packetRx, "tcp_flow_0_packet_rx.csv", "flow_id,time_ns,transmission_id,sequence,payload_bytes\n");
+                // LocalDeliver runs after IP reassembly and before TCP's sequence/window
+                // checks. It also observes packets that TCP later rejects as duplicates.
+                Ptr<Ipv4L3Protocol> ipv4 = receiver->GetObject<Ipv4L3Protocol>();
+                if (!ipv4 || !ipv4->TraceConnectWithoutContext("LocalDeliver", MakeCallback(&IslInterruptionExperiment::PacketArrived, this))) {
+                    throw std::runtime_error("Receiver IPv4 LocalDeliver trace unavailable.");
+                }
+            }
             // The scheduler creates the source application/socket in time-0 events.
             // Connect before the handshake can finish; pure SYN/ACKs are not counted.
             Simulator::Schedule(NanoSeconds(1), &IslInterruptionExperiment::ConnectSender, this);
@@ -127,6 +144,10 @@ public:
             m_received.close();
             m_tx.close();
             m_retransmissions.close();
+            if (m_packetTrace) {
+                m_packetTx.close();
+                m_packetRx.close();
+            }
         }
         if (m_outage) {
             if (m_eventCount != 2) { throw std::runtime_error("The interruption did not start and end."); }
@@ -189,10 +210,33 @@ private:
         m_highEnd = std::max(m_highEnd, begin + bytes);
         ++m_transmittedPackets;
         int64_t now = Simulator::Now().GetNanoSeconds();
+        if (m_packetTrace) {
+            // TCP emits a fresh packet copy for each send. The ID distinguishes a
+            // late original packet from a retry carrying the same sequence bytes.
+            packet->AddPacketTag(TcpTransmissionIdTag(m_transmittedPackets));
+            m_packetTx << "0," << now << "," << m_transmittedPackets << "," << sequence << "," << bytes << "," << repeated << "\n";
+        }
         m_tx << "0," << now << "," << sequence << "," << bytes << "," << repeated << "\n";
         if (repeated != 0) {
             m_retransmissions << "0," << now << "," << sequence << "," << bytes << "," << repeated << "\n";
         }
+    }
+    void PacketArrived(const Ipv4Header& ipHeader, Ptr<const Packet> packet, uint32_t) {
+        Ipv4Address source = m_topology->GetNodes().Get(m_source)->GetObject<Ipv4>()->GetAddress(1, 0).GetLocal();
+        if (ipHeader.GetProtocol() != 6 || ipHeader.GetSource() != source) { return; }
+        TcpHeader header;
+        uint32_t headerBytes = packet->PeekHeader(header);
+        if (headerBytes == 0 || headerBytes > packet->GetSize()) {
+            throw std::runtime_error("Invalid TCP header in receiver packet trace.");
+        }
+        uint32_t bytes = packet->GetSize() - headerBytes;
+        if (header.GetDestinationPort() != 1024 || bytes == 0) { return; }
+        TcpTransmissionIdTag tag;
+        if (!packet->PeekPacketTag(tag) || tag.GetId() == 0) {
+            throw std::runtime_error("Received TCP data without its sender transmission ID.");
+        }
+        m_packetRx << "0," << Simulator::Now().GetNanoSeconds() << "," << tag.GetId() << ","
+                   << header.GetSequenceNumber().GetValue() << "," << bytes << "\n";
     }
     Ptr<PointToPointLaserNetDevice> FindIsl(uint32_t from, uint32_t to) {
         Ptr<Node> node = m_topology->GetNodes().Get(from);
@@ -235,11 +279,12 @@ private:
     Ptr<TopologySatelliteNetwork> m_topology;
     Ptr<TcpSocketBase> m_sender;
     Ptr<IslInterruptionErrorModel> m_errorA, m_errorB;
-    bool m_measure = false, m_outage = false, m_active = false;
+    bool m_measure = false, m_packetTrace = false, m_outage = false, m_active = false;
     uint32_t m_source = 0, m_target = 0, m_a = 0, m_b = 0, m_eventCount = 0;
     uint64_t m_receivedBytes = 0, m_transmittedPackets = 0;
     int64_t m_highEnd = 0;
     std::ofstream m_received, m_tx, m_retransmissions, m_events, m_drops;
+    std::ofstream m_packetTx, m_packetRx;
 };
 
 } // namespace ns3
