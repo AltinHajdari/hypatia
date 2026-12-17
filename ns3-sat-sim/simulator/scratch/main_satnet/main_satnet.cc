@@ -82,7 +82,7 @@ int main(int argc, char *argv[]) {
     // Schedule pings
     PingmeshScheduler pingmeshScheduler(basicSimulation, topology); // Requires enable_pingmesh_scheduler=true
 
-    // Optional single-flow metrics and a scheduled bidirectional ISL interruption.
+    // Optional bidirectional ISL interruption.
     IslInterruptionExperiment islInterruptionExperiment(basicSimulation, topology);
 
     // Run simulation
