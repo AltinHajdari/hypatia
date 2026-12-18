@@ -20,107 +20,55 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-import exputil
+from run_list import EXPERIMENT_DIR, PAPER_DIR, RUNS_DIR, get_tcp_run_list
 
-try:
-    from .run_list import *
-except (ImportError, SystemError):
-    from run_list import *
 
-local_shell = exputil.LocalShell()
+def main():
+    runs = get_tcp_run_list()
+    templates = EXPERIMENT_DIR / "templates"
+    config_template = (templates / "template_tcp_a_b_config_ns3.properties").read_text()
+    schedule_template = (templates / "template_tcp_a_b_schedule.csv").read_text()
 
-local_shell.remove_force_recursive("runs")
-local_shell.remove_force_recursive("pdf")
-local_shell.remove_force_recursive("data")
+    for run in runs:
+        state = PAPER_DIR / "satellite_networks_state" / "gen_data" / run["satellite_network"] / run["dynamic_state"]
+        if not (state / "fstate_0.txt").is_file():
+            raise SystemExit(f"Missing forwarding state at {state}. Generate the Kuiper paper scenario first.")
+        if (RUNS_DIR / run["name"] / "logs_ns3").exists():
+            raise SystemExit(f"Move {RUNS_DIR} to preserve its results before generating new runs.")
 
-# TCP runs
-for run in get_tcp_run_list():
+    for run in runs:
+        run_dir = RUNS_DIR / run["name"]
+        run_dir.mkdir(parents=True, exist_ok=True)
 
-    # Prepare run directory
-    run_dir = "runs/" + run["name"]
-    local_shell.remove_force_recursive(run_dir)
-    local_shell.make_full_dir(run_dir)
+        interruption = run["interruption"]
+        parameters = ["enable_isl_interruption=false"]
+        if interruption is not None:
+            parameters = ["enable_isl_interruption=true"]
+            parameters.extend(f"isl_interruption_{key}={value}" for key, value in interruption.items())
 
-    # config_ns3.properties
-    local_shell.copy_file("templates/template_tcp_a_b_config_ns3.properties", run_dir + "/config_ns3.properties")
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[SATELLITE-NETWORK]", str(run["satellite_network"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[DYNAMIC-STATE]", str(run["dynamic_state"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[DYNAMIC-STATE-UPDATE-INTERVAL-NS]", str(run["dynamic_state_update_interval_ns"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[SIMULATION-END-TIME-NS]", str(run["simulation_end_time_ns"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[ISL-DATA-RATE-MEGABIT-PER-S]", str(run["data_rate_megabit_per_s"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[GSL-DATA-RATE-MEGABIT-PER-S]", str(run["data_rate_megabit_per_s"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[ISL-MAX-QUEUE-SIZE-PKTS]", str(run["queue_size_pkt"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[GSL-MAX-QUEUE-SIZE-PKTS]", str(run["queue_size_pkt"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[ENABLE-ISL-UTILIZATION-TRACKING]", "true" if run["enable_isl_utilization_tracking"] else "false")
-    if run["enable_isl_utilization_tracking"]:
-        local_shell.sed_replace_in_file_plain(
-            run_dir + "/config_ns3.properties",
-            "[ISL-UTILIZATION-TRACKING-INTERVAL-NS-COMPLETE]",
-            "isl_utilization_tracking_interval_ns=" + str(run["isl_utilization_tracking_interval_ns"])
-        )
-    else:
-        local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                              "[ISL-UTILIZATION-TRACKING-INTERVAL-NS-COMPLETE]", "")
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[TCP-SOCKET-TYPE]", str(run["tcp_socket_type"]))
+        replacements = {
+            "[SATELLITE-NETWORK]": run["satellite_network"],
+            "[DYNAMIC-STATE]": run["dynamic_state"],
+            "[DYNAMIC-STATE-UPDATE-INTERVAL-NS]": run["dynamic_state_update_interval_ns"],
+            "[SIMULATION-END-TIME-NS]": run["simulation_end_time_ns"],
+            "[ISL-DATA-RATE-MEGABIT-PER-S]": run["data_rate_megabit_per_s"],
+            "[GSL-DATA-RATE-MEGABIT-PER-S]": run["data_rate_megabit_per_s"],
+            "[ISL-MAX-QUEUE-SIZE-PKTS]": run["queue_size_pkt"],
+            "[GSL-MAX-QUEUE-SIZE-PKTS]": run["queue_size_pkt"],
+            "[ISL-UTILIZATION-TRACKING-INTERVAL-NS]": run["isl_utilization_tracking_interval_ns"],
+            "[TCP-SOCKET-TYPE]": run["tcp_socket_type"],
+            "[ISL-INTERRUPTION-CONFIG]": "\n".join(parameters),
+        }
+        config = config_template
+        for key, value in replacements.items():
+            config = config.replace(key, str(value))
+        (run_dir / "config_ns3.properties").write_text(config)
 
-    # schedule.csv
-    local_shell.copy_file("templates/template_tcp_a_b_schedule.csv", run_dir + "/schedule.csv")
-    local_shell.sed_replace_in_file_plain(run_dir + "/schedule.csv", "[FROM]", str(run["from_id"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/schedule.csv", "[TO]", str(run["to_id"]))
+        schedule = schedule_template.replace("[FROM]", str(run["from_id"])).replace("[TO]", str(run["to_id"]))
+        (run_dir / "schedule.csv").write_text(schedule)
 
-# Ping runs
-for run in get_pings_run_list():
+    print(f"Generated {len(runs)} runs in {RUNS_DIR}")
 
-    # Prepare run directory
-    run_dir = "runs/" + run["name"]
-    local_shell.remove_force_recursive(run_dir)
-    local_shell.make_full_dir(run_dir)
 
-    # config_ns3.properties
-    local_shell.copy_file("templates/template_pings_a_b_config_ns3.properties", run_dir + "/config_ns3.properties")
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[SATELLITE-NETWORK]", str(run["satellite_network"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[DYNAMIC-STATE]", str(run["dynamic_state"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[DYNAMIC-STATE-UPDATE-INTERVAL-NS]", str(run["dynamic_state_update_interval_ns"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[SIMULATION-END-TIME-NS]", str(run["simulation_end_time_ns"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[ISL-DATA-RATE-MEGABIT-PER-S]", str(run["data_rate_megabit_per_s"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[GSL-DATA-RATE-MEGABIT-PER-S]", str(run["data_rate_megabit_per_s"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[ISL-MAX-QUEUE-SIZE-PKTS]", str(run["queue_size_pkt"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[GSL-MAX-QUEUE-SIZE-PKTS]", str(run["queue_size_pkt"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[ENABLE-ISL-UTILIZATION-TRACKING]", "true" if run["enable_isl_utilization_tracking"] else "false")
-    if run["enable_isl_utilization_tracking"]:
-        local_shell.sed_replace_in_file_plain(
-            run_dir + "/config_ns3.properties",
-            "[ISL-UTILIZATION-TRACKING-INTERVAL-NS-COMPLETE]",
-            "isl_utilization_tracking_interval_ns=" + str(run["isl_utilization_tracking_interval_ns"])
-        )
-    else:
-        local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                              "[ISL-UTILIZATION-TRACKING-INTERVAL-NS-COMPLETE]", "")
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[PINGMESH-INTERVAL-NS]", str(run["pingmesh_interval_ns"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[FROM]", str(run["from_id"]))
-    local_shell.sed_replace_in_file_plain(run_dir + "/config_ns3.properties",
-                                          "[TO]", str(run["to_id"]))
-
-# Print finish
-print("Success: generated runs")
+if __name__ == "__main__":
+    main()

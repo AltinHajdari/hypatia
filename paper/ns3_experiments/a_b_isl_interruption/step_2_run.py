@@ -20,57 +20,39 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-import exputil
-import time
+import subprocess
 
-try:
-  from .run_list import *
-except (ImportError, SystemError):
-  from run_list import *
+from run_list import RUNS_DIR, SIMULATOR_DIR, get_tcp_run_list
 
-local_shell = exputil.LocalShell()
-max_num_processes = 4
 
-# Check that no screen is running
-if local_shell.count_screens() != 0:
-    print("There is a screen already running. "
-          "Please kill all screens before running this analysis script (killall screen).")
-    exit(1)
+def main():
+    for run in get_tcp_run_list():
+        run_dir = RUNS_DIR / run["name"]
+        if not all((run_dir / name).is_file() for name in ("config_ns3.properties", "schedule.csv")):
+            raise SystemExit("Generate the run configurations with step_1_generate_runs.py first.")
 
-# Generate the commands
+        logs_dir = run_dir / "logs_ns3"
+        finished = logs_dir / "finished.txt"
+        if finished.is_file() and finished.read_text().strip() == "Yes":
+            print(f"Already finished {run['name']}")
+            continue
+        if logs_dir.exists():
+            raise SystemExit(f"Move the incomplete log directory before retrying: {logs_dir}")
+        logs_dir.mkdir()
 
-commands_to_run = []
+        console = logs_dir / "console.txt"
+        print(f"Running {run['name']}. Console output: {console}", flush=True)
+        with console.open("w") as output:
+            result = subprocess.run(
+                ["./ns3", "run", "--no-build", "main_satnet", "--", f"--run_dir={run_dir}"],
+                cwd=SIMULATOR_DIR,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+        if result.returncode or not finished.is_file() or finished.read_text().strip() != "Yes":
+            raise SystemExit(f"Run failed. See {console}")
+        print(f"Finished {run['name']}")
 
-for run in get_tcp_run_list():
-    logs_ns3_dir = "runs/" + run["name"] + "/logs_ns3"
-    local_shell.remove_force_recursive(logs_ns3_dir)
-    local_shell.make_full_dir(logs_ns3_dir)
-    commands_to_run.append(
-        "cd ../../../ns3-sat-sim/simulator; "
-        "./waf --run=\"main_satnet --run_dir='../../paper/ns3_experiments/a_b/runs/" + run["name"] + "'\" "
-        "2>&1 | tee '../../paper/ns3_experiments/a_b/" + logs_ns3_dir + "/console.txt'"
-    )
 
-for run in get_pings_run_list():
-    logs_ns3_dir = "runs/" + run["name"] + "/logs_ns3"
-    local_shell.remove_force_recursive(logs_ns3_dir)
-    local_shell.make_full_dir(logs_ns3_dir)
-    commands_to_run.append(
-        "cd ../../../ns3-sat-sim/simulator; " 
-        "./waf --run=\"main_satnet --run_dir='../../paper/ns3_experiments/a_b/runs/" + run["name"] + "'\" "
-        "2>&1 | tee '../../paper/ns3_experiments/a_b/" + logs_ns3_dir + "/console.txt'"
-    )
-
-# Run the commands
-print("Running commands (at most %d in parallel)..." % max_num_processes)
-for i in range(len(commands_to_run)):
-    print("Starting command %d out of %d: %s" % (i + 1, len(commands_to_run), commands_to_run[i]))
-    local_shell.detached_exec(commands_to_run[i])
-    while local_shell.count_screens() >= max_num_processes:
-        time.sleep(2)
-
-# Awaiting final completion before exiting
-print("Waiting completion of the last %d..." % max_num_processes)
-while local_shell.count_screens() > 0:
-    time.sleep(2)
-print("Finished.")
+if __name__ == "__main__":
+    main()

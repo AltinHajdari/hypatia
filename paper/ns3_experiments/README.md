@@ -56,6 +56,61 @@ python step_2_run.py || exit 1
 python step_3_generate_plots.py || exit 1
 ```
 
+## A to B with an ISL interruption
+
+**Explanation**
+
+This example uses the Kuiper Istanbul (1170) to Nairobi (1252) TCP flow from the
+A to B experiments. Both runs use CUBIC for 30 seconds, with 10 Mbit/s links and
+100 ms forwarding updates. The baseline uses the scheduled routes. The second
+run temporarily drops frames received at either endpoint of ISL 1034–1035
+from 12 s to 14 s. Both directions use that link during the interruption, and
+the scheduled forwarding updates continue throughout the run.
+
+The interrupted run adds these settings to the A to B configuration.
+
+```properties
+enable_isl_interruption=true
+isl_interruption_node_a=1034
+isl_interruption_node_b=1035
+isl_interruption_start_ns=12000000000
+isl_interruption_duration_ns=2000000000
+```
+
+Both runs use `tcp_flow_enable_logging_for_tcp_flow_ids=set(0)` and
+`enable_tcp_packet_tracing=true`. The interrupted run also writes
+`isl_interruption_events.csv` and `isl_interruption_drops.csv`. For the TCP log
+formats, see the [BasicSim TCP flow documentation](../../ns3-sat-sim/simulator/contrib/basic-sim/doc/tcp_flow_application.md).
+
+**Commands**
+
+Build the [ns-3 simulator](../../ns3-sat-sim/README.md) and activate the Hypatia
+Python environment with `exputil` and Matplotlib. The plots also require
+`gnuplot`.
+
+If the Kuiper paper state is missing, generate it from `paper/satellite_networks_state`.
+
+```sh
+python main_kuiper_630.py 200 100 isls_plus_grid ground_stations_top_100 algorithm_free_one_only_over_isls 4
+```
+
+Run the example from `paper/ns3_experiments`.
+
+```sh
+cd a_b_isl_interruption || exit 1
+python step_1_generate_runs.py || exit 1
+python step_2_run.py || exit 1
+python step_3_generate_plots.py || exit 1
+```
+
+Run configs and logs are stored under `runs/`. The `pdf/` directory contains
+the standard TCP plots and `isl_interruption_comparison.pdf`, which shows
+receiver goodput in 200 ms intervals and cumulative retransmitted segments.
+TCP can deliver buffered data to the application in a burst, so goodput in a
+short interval can exceed the link rate. The shaded interval marks the
+interruption. Move the output directories aside before regenerating the runs
+if you want to keep their results.
+
 ## Traffic matrix
 
 **Explanation**
