@@ -9,6 +9,9 @@ fi
 # Extract copy of ns-3
 echo "Unzipping clean ns-3 (no overwrites)"
 tar jxvf ${NS3_VERSION}.tar.bz2 || exit 1
+# On leaving fast recovery, ns-3.45 can reset BBR's congestion window to UINT32_MAX.
+# This patch lets BBR manage its own congestion window.
+patch --batch --forward -d "${NS3_VERSION}" -p1 < patches/ns3-3.45-bbr-fast-recovery.patch || exit 1
 # Keep Hypatia's ignore rules instead of replacing them with ns-3's versions.
 rm -f "${NS3_VERSION}/.gitignore" \
       "${NS3_VERSION}/src/.gitignore" \

@@ -1,0 +1,16 @@
+--- a/src/internet/model/tcp-socket-base.cc
++++ b/src/internet/model/tcp-socket-base.cc
+@@ -2240,8 +2240,11 @@
+             if (exitedFastRecovery)
+             {
+                 NewAck(ackNumber, true);
+-                m_tcb->m_cWnd = m_tcb->m_ssThresh.Get();
+-                m_recoveryOps->ExitRecovery(m_tcb);
++                if (!m_congestionControl->HasCongControl())
++                {
++                    m_tcb->m_cWnd = m_tcb->m_ssThresh.Get();
++                    m_recoveryOps->ExitRecovery(m_tcb);
++                }
+                 NS_LOG_DEBUG("Leaving Fast Recovery; BytesInFlight() = "
+                              << BytesInFlight() << "; cWnd = " << m_tcb->m_cWnd);
+             }
